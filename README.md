@@ -135,7 +135,7 @@ end
 
 local hT = CreateTab("Ev", 5); local aT = CreateTab("Aim", 42); local eT = CreateTab("Esp", 79); local mT = CreateTab("Move", 116); local xT = CreateTab("Other", 153)
 
-local hL = Instance.new("TextLabel", hT); hL.Size = UDim2.new(1,0,0,40); hL.Position = UDim2.new(0,0,0,5); hL.Text = "KABUS CHEATS SUNAR 🇹🇷"; hL.TextColor3 = Color3.new(1,1,1); hL.BackgroundTransparency = 1; hL.Font = "GothamBold"; hL.TextSize = 12
+local hL = Instance.new("TextLabel", hT); hL.Size = UDim2.new(1,0,0,40); hL.Position = UDim2.new(0,0,0,5); hL.Text = "OMER CHEATS SUNAR 🇹🇷"; hL.TextColor3 = Color3.new(1,1,1); hL.BackgroundTransparency = 1; hL.Font = "GothamBold"; hL.TextSize = 12
 local tBtn = Instance.new("TextButton", hT); tBtn.Size = UDim2.new(1,-20,0,30); tBtn.Position = UDim2.new(0,10,0,50); tBtn.Text = "t.me/kabusc"; tBtn.BackgroundColor3 = Color3.fromRGB(0, 136, 204); tBtn.TextColor3 = Color3.new(1,1,1); tBtn.Font = "GothamBold"; tBtn.TextSize = 11; Instance.new("UICorner", tBtn)
 
 tBtn.MouseButton1Click:Connect(function() 
