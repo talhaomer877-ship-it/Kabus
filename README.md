@@ -1,7 +1,11 @@
 local P, RS, VIM = game:GetService("Players"), game:GetService("RunService"), game:GetService("VirtualInputManager")
-local L, Cam = P.LocalPlayer, workspace.CurrentCamera
 
--- [[ ULTRA ANTI-KICK & BYPASS PRO GLOBAL ]]
+
+-- [[ bypass ]]
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local L = char:WaitForChild("Humanoid")
 pcall(function()
     local mt = getrawmetatable(game)
     local oldNC, oldIdx, oldNewIdx = mt.__namecall, mt.__index, mt.__newindex
