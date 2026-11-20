@@ -26,7 +26,7 @@ pcall(function()
     mt.__namecall = newcclosure(function(self, ...)
         local m = getnamecallmethod()
         if not checkcaller() then
-            if m:find("Kick") or m:find("kick") then return nil end
+            if m:lower():find("kick") then return nil end
             if m == "FireServer" then
                 local n = self.Name:lower()
                 if n:find("report") or n:find("log") or n:find("cheat") or n:find("anticheat") or n:find("ban") or n:find("detection") then
