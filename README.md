@@ -1,5 +1,5 @@
 local P, RS, VIM = game:GetService("Players"), game:GetService("RunService"), game:GetService("VirtualInputManager")
-
+local Cam = workspace.CurrentCamera
 
 -- [[ bypass ]]
 local Players = game:GetService("Players")
