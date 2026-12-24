@@ -1,349 +1,737 @@
-local P, RS, VIM = game:GetService("Players"), game:GetService("RunService"), game:GetService("VirtualInputManager")
-local Cam = workspace.CurrentCamera
+-- Roblox Görsel + Takip + Hız + Fling + Bypass
+-- Mobil öncelikli, animasyonlu GUI, güçlü koruma
 
--- [[ bypass ]]
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Camera = workspace.CurrentCamera
 local LocalPlayer = Players.LocalPlayer
-local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local L = char:WaitForChild("Humanoid")
-pcall(function()
-    local mt = getrawmetatable(game)
-    local oldNC, oldIdx, oldNewIdx = mt.__namecall, mt.__index, mt.__newindex
-    setreadonly(mt, false)
-    
-    mt.__index = newcclosure(function(t, k)
-        if not checkcaller() and t == L then
-            if k == "WalkSpeed" then return 16 end
-            if k == "JumpPower" then return 50 end
-            if k == "JumpHeight" then return 7.2 end
+
+-- ==================== AYARLAR ====================
+local A = {
+    -- Görsel
+    GorselAcik = true,
+    Kutu = true,
+    Isim = true,
+    Can = true,
+    Mesafe = true,
+    TakimFiltre = false,
+    GorselRenk = Color3.fromRGB(0, 255, 140),
+    MaxMesafeG = 2500,
+
+    -- Takip
+    TakipAcik = false,
+    TakipBasili = false,
+    FOV = 145,
+    FOVGoster = true,
+    Smooth = 0.14,
+    TakimFiltreT = true,
+    Gorunurluk = true,
+    HedefParca = "Head",
+    MaxMesafeT = 950,
+
+    -- Hız
+    HizAcik = false,
+    HizDeger = 28,
+
+    -- Fling
+    FlingAcik = false,
+    FlingGuc = 180,
+
+    -- Bypass
+    BypassAcik = true,
+}
+
+local Baglantilar = {}
+local Cizimler = {}
+local GorSelVeri = {}
+local FOVCember = nil
+local GUI, Ana, Blur = nil, nil, nil
+local Surukle, SurukleBas, SurukleOff = false, nil, Vector2.zero
+local OrijinalWalkSpeed = 16
+
+-- ==================== TEMİZLE ====================
+local function Temizle()
+    for _, b in pairs(Baglantilar) do
+        pcall(function() if typeof(b) == "RBXScriptConnection" then b:Disconnect() end end)
+    end
+    table.clear(Baglantilar)
+    for _, c in pairs(Cizimler) do
+        pcall(function() if c and c.Remove then c:Remove() end end)
+    end
+    table.clear(Cizimler)
+    table.clear(GorSelVeri)
+    if FOVCember then pcall(function() FOVCember:Remove() end) FOVCember = nil end
+    if Blur then pcall(function() Blur:Destroy() end) Blur = nil end
+    if GUI then pcall(function() GUI:Destroy() end) GUI = nil end
+    pcall(function()
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+            LocalPlayer.Character:FindFirstChildOfClass("Humanoid").WalkSpeed = OrijinalWalkSpeed
         end
-        return oldIdx(t, k)
     end)
-    
-    mt.__newindex = newcclosure(function(t, k, v)
-        if not checkcaller() and t == L then
-            if k == "WalkSpeed" or k == "JumpPower" or k == "JumpHeight" then return nil end
+end
+
+-- ==================== DRAWING ====================
+local function Ciz(tip)
+    local ok, o = pcall(Drawing.new, tip)
+    if ok and o then table.insert(Cizimler, o) return o end
+    return nil
+end
+
+local function Ekrana(pos)
+    local ok, v, on = pcall(function() return Camera:WorldToViewportPoint(pos) end)
+    if ok then return Vector2.new(v.X, v.Y), on, v.Z end
+    return Vector2.zero, false, 0
+end
+
+local function AyniTakim(p)
+    return LocalPlayer.Team and p.Team == LocalPlayer.Team
+end
+
+local function GorunurMu(parca)
+    if not parca then return false end
+    local ok, hit = pcall(function()
+        local orijin = Camera.CFrame.Position
+        local yon = parca.Position - orijin
+        local pr = RaycastParams.new()
+        pr.FilterDescendantsInstances = {LocalPlayer.Character}
+        pr.FilterType = Enum.RaycastFilterType.Exclude
+        local r = workspace:Raycast(orijin, yon, pr)
+        return not r or r.Instance:IsDescendantOf(parca.Parent)
+    end)
+    return ok and hit
+end
+
+-- ==================== GÖRSEL SİSTEM ====================
+local function GorSelOlustur(p)
+    if GorSelVeri[p] then return end
+    local v = {
+        Kutu = Ciz("Square"),
+        Isim = Ciz("Text"),
+        CanArka = Ciz("Square"),
+        CanOn = Ciz("Square"),
+        Mesafe = Ciz("Text"),
+    }
+    if v.Kutu then
+        v.Kutu.Thickness = 1.6
+        v.Kutu.Filled = false
+        v.Kutu.Color = A.GorselRenk
+        v.Kutu.Visible = false
+    end
+    if v.Isim then
+        v.Isim.Size = 13
+        v.Isim.Center = true
+        v.Isim.Outline = true
+        v.Isim.Color = Color3.new(1,1,1)
+        v.Isim.Visible = false
+    end
+    if v.CanArka then
+        v.CanArka.Filled = true
+        v.CanArka.Color = Color3.fromRGB(25,25,25)
+        v.CanArka.Visible = false
+    end
+    if v.CanOn then
+        v.CanOn.Filled = true
+        v.CanOn.Visible = false
+    end
+    if v.Mesafe then
+        v.Mesafe.Size = 12
+        v.Mesafe.Center = true
+        v.Mesafe.Outline = true
+        v.Mesafe.Color = Color3.fromRGB(190,190,190)
+        v.Mesafe.Visible = false
+    end
+    GorSelVeri[p] = v
+end
+
+local function GorSelSil(p)
+    local v = GorSelVeri[p]
+    if not v then return end
+    for _, c in pairs(v) do pcall(function() if c and c.Remove then c:Remove() end end) end
+    GorSelVeri[p] = nil
+end
+
+local function GorSelGuncelle()
+    if not A.GorselAcik then
+        for _, v in pairs(GorSelVeri) do
+            for _, c in pairs(v) do if c then c.Visible = false end end
         end
-        return oldNewIdx(t, k, v)
+        return
+    end
+    for p, v in pairs(GorSelVeri) do
+        local char = p.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso"))
+        if not char or not hum or not root or hum.Health <= 0 then
+            for _, c in pairs(v) do if c then c.Visible = false end end
+            continue
+        end
+        if A.TakimFiltre and AyniTakim(p) then
+            for _, c in pairs(v) do if c then c.Visible = false end end
+            continue
+        end
+        local dist = (root.Position - Camera.CFrame.Position).Magnitude
+        if dist > A.MaxMesafeG then
+            for _, c in pairs(v) do if c then c.Visible = false end end
+            continue
+        end
+        local head = char:FindFirstChild("Head")
+        local headP = head and head.Position or root.Position + Vector3.new(0,1.5,0)
+        local footP = root.Position - Vector3.new(0,3,0)
+        local hE, hOn = Ekrana(headP)
+        local fE, fOn = Ekrana(footP)
+        local rE = Ekrana(root.Position)
+        if not (hOn or fOn) then
+            for _, c in pairs(v) do if c then c.Visible = false end end
+            continue
+        end
+        local h = math.abs(hE.Y - fE.Y)
+        local w = h * 0.62
+        local pos = Vector2.new(rE.X - w/2, hE.Y)
+
+        if A.Kutu and v.Kutu then
+            v.Kutu.Size = Vector2.new(w, h)
+            v.Kutu.Position = pos
+            v.Kutu.Color = A.GorselRenk
+            v.Kutu.Visible = true
+        elseif v.Kutu then v.Kutu.Visible = false end
+
+        if A.Isim and v.Isim then
+            v.Isim.Text = p.DisplayName or p.Name
+            v.Isim.Position = Vector2.new(rE.X, hE.Y - 17)
+            v.Isim.Visible = true
+        elseif v.Isim then v.Isim.Visible = false end
+
+        if A.Can and v.CanArka and v.CanOn then
+            local yuzde = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+            v.CanArka.Size = Vector2.new(3, h)
+            v.CanArka.Position = Vector2.new(pos.X - 6, pos.Y)
+            v.CanArka.Visible = true
+            v.CanOn.Size = Vector2.new(3, h * yuzde)
+            v.CanOn.Position = Vector2.new(pos.X - 6, pos.Y + h * (1 - yuzde))
+            v.CanOn.Color = Color3.fromRGB(255*(1-yuzde), 255*yuzde, 50)
+            v.CanOn.Visible = true
+        else
+            if v.CanArka then v.CanArka.Visible = false end
+            if v.CanOn then v.CanOn.Visible = false end
+        end
+
+        if A.Mesafe and v.Mesafe then
+            v.Mesafe.Text = math.floor(dist) .. "m"
+            v.Mesafe.Position = Vector2.new(rE.X, fE.Y + 5)
+            v.Mesafe.Visible = true
+        elseif v.Mesafe then v.Mesafe.Visible = false end
+    end
+end
+
+-- ==================== TAKİP SİSTEMİ ====================
+local function EnIyiHedef()
+    local best, enKisa = nil, A.FOV
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LocalPlayer then continue end
+        if A.TakimFiltreT and AyniTakim(p) then continue end
+        local char = p.Character
+        if not char then continue end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then continue end
+        local parca = char:FindFirstChild(A.HedefParca) or char:FindFirstChild("HumanoidRootPart")
+        if not parca then continue end
+        local dist = (parca.Position - Camera.CFrame.Position).Magnitude
+        if dist > A.MaxMesafeT then continue end
+        if A.Gorunurluk and not GorunurMu(parca) then continue end
+        local ep, on = Ekrana(parca.Position)
+        if not on then continue end
+        local merkez = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+        local fark = (ep - merkez).Magnitude
+        if fark < enKisa then enKisa = fark best = parca end
+    end
+    return best
+end
+
+local function TakipCalistir()
+    if not A.TakipAcik or not A.TakipBasili then return end
+    local hedef = EnIyiHedef()
+    if not hedef then return end
+    local hedefCF = CFrame.new(Camera.CFrame.Position, hedef.Position)
+    Camera.CFrame = Camera.CFrame:Lerp(hedefCF, math.clamp(A.Smooth, 0.02, 1))
+end
+
+local function FOVGuncelle()
+    if not FOVCember then
+        FOVCember = Ciz("Circle")
+        if FOVCember then
+            FOVCember.Thickness = 1.4
+            FOVCember.Filled = false
+            FOVCember.NumSides = 64
+        end
+    end
+    if FOVCember then
+        FOVCember.Visible = A.FOVGoster and A.TakipAcik
+        FOVCember.Radius = A.FOV
+        FOVCember.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+        FOVCember.Color = Color3.fromRGB(255, 55, 55)
+    end
+end
+
+-- ==================== HIZ ====================
+local function HizUygula()
+    pcall(function()
+        local char = LocalPlayer.Character
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        if A.HizAcik then
+            hum.WalkSpeed = A.HizDeger
+        else
+            hum.WalkSpeed = OrijinalWalkSpeed
+        end
     end)
-    
-    mt.__namecall = newcclosure(function(self, ...)
-        local m = getnamecallmethod()
-        if not checkcaller() then
-            if m:lower():find("kick") then return nil end
-            if m == "FireServer" then
-                local n = self.Name:lower()
-                if n:find("report") or n:find("log") or n:find("cheat") or n:find("anticheat") or n:find("ban") or n:find("detection") then
+end
+
+-- ==================== FLING ====================
+local function FlingYap(hedefPlr)
+    if not hedefPlr or not hedefPlr.Character then return end
+    local root = hedefPlr.Character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    pcall(function()
+        local bv = Instance.new("BodyVelocity")
+        bv.Velocity = Vector3.new(math.random(-A.FlingGuc, A.FlingGuc), A.FlingGuc * 1.4, math.random(-A.FlingGuc, A.FlingGuc))
+        bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+        bv.Parent = root
+        task.delay(0.35, function() pcall(function() bv:Destroy() end) end)
+    end)
+end
+
+local function FlingEnYakin()
+    local enYakin, enDist = nil, 40
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LocalPlayer then continue end
+        local char = p.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if root and myRoot then
+            local d = (root.Position - myRoot.Position).Magnitude
+            if d < enDist then enDist = d enYakin = p end
+        end
+    end
+    if enYakin then FlingYap(enYakin) end
+end
+
+-- ==================== GÜÇLÜ BYPASS ====================
+local function BypassKur()
+    if not A.BypassAcik then return end
+
+    -- Kick / Ban koruması
+    pcall(function()
+        local mt = getrawmetatable(game)
+        local old = mt.__namecall
+        setreadonly(mt, false)
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if method == "Kick" or method == "kick" then
+                return nil
+            end
+            if method == "FireServer" or method == "InvokeServer" then
+                local args = {...}
+                local name = tostring(self.Name):lower()
+                if name:find("kick") or name:find("ban") or name:find("detect") or name:find("anticheat") or name:find("report") then
                     return nil
                 end
             end
-        end
-        return oldNC(self, ...)
+            return old(self, ...)
+        end)
+        setreadonly(mt, true)
     end)
-    setreadonly(mt, true)
-end)
 
-_G.K = {A = false, F = 150, SF = false, AF = false, EB = false, ES = false, EH = false, EN = false, EI = false, EU = false, EY = false, HT = false, NC = false, S = 16, J = 50, BH = false, WB = false, FLY = false, TIdx = 1, LastFire = 0, HB = false, INF = false, TARG = false, TPB = false, X = false, RP = false, SP = false, MHB = false}
-local ThemeColor = Color3.fromRGB(205, 0, 0)
+    -- LocalPlayer kick koruması
+    pcall(function()
+        local oldKick = LocalPlayer.Kick
+        LocalPlayer.Kick = function() end
+    end)
 
-local CurrentLang = "TR"
-local LangPack = {
-    TR = {
-        Title = "ŞİFREYİ GİR", Place = "Buraya yazın...", Link = "Key almak için Telegram kanalımıza katılın\nBağlantı: t.me/kabusc", Wrong = "YANLIŞ ŞİFRE!", Copied = "Telegram Linki Kopyalandı!", 
-        Ev = "EV", Aim = "⌖ AIM ⌖", Esp = "⚯ ESP ⚯", Move = "웃 HAREKET 웃", Other = "⚒ DIGER 🛠", Target = "HEDEF SEC", TargetPlr = "HEDEF: ", GoTo = "YANINA GIT!",
-        SA = "SILENT AIM", SF = "SHOW FOV", F150 = "FOV: 150", F300 = "FOV: 300", F500 = "FOV: 500",
-        EN = "ISIM ESP", EH = "CAN ESP", EY = "HESAP YASI", EI = "ID ESP", EU = "ULKE ESP", ES = "ISKELET ESP", EB = "BOX ESP", HT = "TAKIM GIZLE",
-        X = "OLD SCHOOL ANIM", SP = "SPINBOT",
-        S150 = "HIZ: 150", J150 = "ZIPLAMA: 150", FLY = "FLY (UCMA)", BH = "BUNNYHOP", WB = "WALLBANG", NC = "NOCLIP", HB = "GIZLI HITBOX", INF = "SONSUZ MERMI", RP = "SERI ATES (RAPID)", ColorTitle = "RENKLER 🎨", MHB = "🛡️ MINI HITBOX (GOD)"
-    },
-    EN = {
-        Title = "ENTER PASSWORD", Place = "Type here...", Link = "Join our Telegram channel to get the key\nLink: t.me/kabusc", Wrong = "WRONG PASSWORD!", Copied = "Telegram Link Copied!", 
-        Ev = "HOME", Aim = "⌖ AIM ⌖", Esp = "⚯ ESP ⚯", Move = "웃 MOVEMENT 웃", Other = "⚒ OTHER 🛠", Target = "SELECT TARGET", TargetPlr = "TARGET: ", GoTo = "TELEPORT!",
-        SA = "SILENT AIM", SF = "SHOW FOV", F150 = "FOV: 150", F300 = "FOV: 300", F500 = "FOV: 500",
-        EN = "NAME ESP", EH = "HEALTH ESP", EY = "ACCOUNT AGE", EI = "ID ESP", EU = "COUNTRY ESP", ES = "SKELETON ESP", EB = "BOX ESP", HT = "HIDE TEAM",
-        X = "OLD SCHOOL ANIM", SP = "SPINBOT",
-        S150 = "SPEED: 150", J150 = "JUMP: 150", FLY = "FLY", BH = "BUNNYHOP", WB = "WALLBANG", NC = "NOCLIP", HB = "SILENT HITBOX", INF = "INFINITE AMMO", RP = "RAPID FIRE", ColorTitle = "COLORS 🎨", MHB = "🛡️ MINI HITBOX (GOD)"
-    }
-}
+    -- Character kaldırma koruması
+    pcall(function()
+        LocalPlayer.CharacterRemoving:Connect(function()
+            task.wait(0.1)
+            if not LocalPlayer.Character then
+                pcall(function() LocalPlayer:LoadCharacter() end)
+            end
+        end)
+    end)
 
--- [[ FOV CIRCLE ]]
-local FG = Instance.new("ScreenGui", L.PlayerGui); FG.Name = "KFov"; FG.ResetOnSpawn = false
-local FC = Instance.new("Frame", FG); FC.BackgroundTransparency = 1; FC.Visible = false; FC.Size = UDim2.new(0, 300, 0, 300); FC.AnchorPoint = Vector2.new(0.5, 0.5); FC.Position = UDim2.new(0.5, 0, 0.5, 0)
-local ST = Instance.new("UIStroke", FC); ST.Thickness = 1.5; ST.Color = Color3.new(1,1,1); Instance.new("UICorner", FC).CornerRadius = UDim.new(1,0)
-
-local function GetLocale(plr)
-    local loc = ".."
-    pcall(function() local l = plr.LocaleId:lower() if l:find("tr") then loc = "TR 🇹🇷" else loc = l:sub(1,2):upper() end end)
-    return loc
-end
-
--- [[ UI SYSTEM ]]
-local G = Instance.new("ScreenGui", L.PlayerGui); G.Name = "KArchive"; G.ResetOnSpawn = false
-local M = Instance.new("Frame", G); M.Size = UDim2.new(0, 360, 0, 295); M.AnchorPoint = Vector2.new(0.5, 0.5); M.Position = UDim2.new(0.5, 0, 0.5, 0); M.BackgroundColor3 = Color3.fromRGB(15, 15, 15); M.Active = true; M.Draggable = true; Instance.new("UICorner", M)
-
-local Side = Instance.new("Frame", M); Side.Size = UDim2.new(0, 100, 1, 0); Side.BackgroundColor3 = Color3.fromRGB(22, 22, 22); Instance.new("UICorner", Side); Side.Visible = false
-local Cont = Instance.new("Frame", M); Cont.Position = UDim2.new(0.31, 5, 0, 10); Cont.Size = UDim2.new(0.69, -10, 1, -20); Cont.BackgroundTransparency = 1; Cont.Visible = false
-local Sig = Instance.new("TextLabel", Side); Sig.Size = UDim2.new(1, 0, 0, 40); Sig.Position = UDim2.new(0, 0, 1, -45); Sig.BackgroundTransparency = 1; Sig.Text = "KABUS\nCHEATS"; Sig.TextColor3 = Color3.new(1, 1, 1); Sig.Font = "GothamBold"; Sig.TextSize = 10
-
--- [[ SHIFRE PANELI VE LINK ]]
-local Auth = Instance.new("Frame", M); Auth.Size = UDim2.new(1, 0, 1, 0); Auth.BackgroundTransparency = 1
-local AuthTitle = Instance.new("TextLabel", Auth); AuthTitle.Size = UDim2.new(1, 0, 0, 40); AuthTitle.Position = UDim2.new(0, 0, 0.1, 0); AuthTitle.BackgroundTransparency = 1; AuthTitle.Text = "ŞİFREYİ GİR"; AuthTitle.TextColor3 = Color3.new(1, 1, 1); AuthTitle.Font = "GothamBold"; AuthTitle.TextSize = 16
-local AuthBox = Instance.new("TextBox", Auth); AuthBox.Size = UDim2.new(0, 200, 0, 32); AuthBox.Position = UDim2.new(0.5, -100, 0.3, 0); AuthBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30); AuthBox.TextColor3 = Color3.new(1, 1, 1); AuthBox.Font = "GothamBold"; AuthBox.TextSize = 11; AuthBox.Text = ""; AuthBox.PlaceholderText = "Buraya yazın..."
-local AuthStroke = Instance.new("UIStroke", AuthBox); AuthStroke.Color = Color3.fromRGB(60, 60, 60); AuthStroke.Thickness = 1.5
-
-local AuthLink = Instance.new("TextButton", Auth); AuthLink.Size = UDim2.new(1, 0, 0, 35); AuthLink.Position = UDim2.new(0, 0, 0.48, 0); AuthLink.BackgroundTransparency = 1; AuthLink.Text = "Key almak için Telegram kanalımıza katılın\nBağlantı: t.me/kabusc"; AuthLink.TextColor3 = Color3.fromRGB(0, 170, 255); AuthLink.Font = "GothamBold"; AuthLink.TextSize = 9
-
-local LangBtn = Instance.new("TextButton", Auth); LangBtn.Size = UDim2.new(0, 140, 0, 28); LangBtn.Position = UDim2.new(0.5, -70, 0.67, 0); LangBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35); LangBtn.Text = "DİLLER / LANGUAGES 🌐"; LangBtn.TextColor3 = Color3.new(1,1,1); LangBtn.Font = "GothamBold"; LangBtn.TextSize = 9; Instance.new("UICorner", LangBtn)
-local LangMenu = Instance.new("Frame", Auth); LangMenu.Size = UDim2.new(0, 140, 0, 110); LangMenu.Position = UDim2.new(0.5, -70, 0.78, 0); LangMenu.BackgroundColor3 = Color3.fromRGB(25, 25, 25); LangMenu.Visible = false; LangMenu.ZIndex = 5; Instance.new("UICorner", LangMenu); local LMS = Instance.new("UIStroke", LangMenu); LMS.Color = Color3.fromRGB(70, 70, 70)
-
-local function ShowNotif(text)
-    local bG = Instance.new("ScreenGui", L.PlayerGui); bG.Name = "KNotif"
-    local bF = Instance.new("Frame", bG); bF.Size = UDim2.new(0,250,0,50); bF.Position = UDim2.new(0.5,-125,0,-100); bF.BackgroundColor3 = Color3.fromRGB(30,30,30); Instance.new("UICorner", bF); Instance.new("UIStroke", bF).Color = Color3.new(1,1,1)
-    local bL = Instance.new("TextLabel", bF); bL.Size = UDim2.new(1,0,1,0); bL.BackgroundTransparency = 1; bL.Text = text; bL.TextColor3 = Color3.new(1,1,1); bL.Font = "GothamBold"; bL.TextSize = 10
-    bF:TweenPosition(UDim2.new(0.5,-125,0.05,0), "Out", "Back", 0.5)
-    task.spawn(function() task.wait(2.5); bF:TweenPosition(UDim2.new(0.5,-125,0,-100), "In", "Quad", 0.5); task.wait(0.6); bG:Destroy() end)
-end
-
-AuthLink.MouseButton1Click:Connect(function()
-    setclipboard("https://t.me/kabusc")
-    ShowNotif(LangPack[CurrentLang].Copied)
-end)
-
-local function SetLanguage(lang)
-    CurrentLang = lang or "TR"
-    local p = LangPack[CurrentLang]
-    AuthTitle.Text = p.Title
-    AuthBox.PlaceholderText = p.Place
-    AuthLink.Text = p.Link
-    LangMenu.Visible = false
-end
-
-LangBtn.MouseButton1Click:Connect(function() LangMenu.Visible = not LangMenu.Visible end)
-
-local function AddLangOpt(txt, code, y)
-    local b = Instance.new("TextButton", LangMenu); b.Size = UDim2.new(1, -10, 0, 22); b.Position = UDim2.new(0, 5, 0, y); b.Text = txt; b.BackgroundColor3 = Color3.fromRGB(40, 40, 40); b.TextColor3 = Color3.new(1,1,1); b.Font = "GothamBold"; b.TextSize = 9; b.ZIndex = 6; Instance.new("UICorner", b)
-    b.MouseButton1Click:Connect(function() SetLanguage(code) end)
-end
-AddLangOpt("Türkçe", "TR", 5); AddLangOpt("English", "EN", 30)
-
-local Tabs = {}
-local TabButtons = {}
-local function CreateTab(codeKey, y)
-    local b = Instance.new("TextButton", Side); b.Size = UDim2.new(1,-10,0,32); b.Position = UDim2.new(0,5,0,y); b.BackgroundColor3 = Color3.fromRGB(35,35,35); b.TextColor3 = Color3.new(1,1,1); b.Font = "GothamBold"; b.TextSize = 9; Instance.new("UICorner", b)
-    local f = Instance.new("ScrollingFrame", Cont); f.Size = UDim2.new(1,0,1,0); f.BackgroundTransparency = 1; f.Visible = false; f.ScrollBarThickness = 0; 
-    b.MouseButton1Click:Connect(function() 
-        b.BackgroundColor3 = Color3.fromRGB(20,20,20); task.wait(0.1); b.BackgroundColor3 = Color3.fromRGB(35,35,35)
-        for _,v in pairs(Tabs) do v.Visible = false end f.Visible = true 
-    end); table.insert(Tabs, f); table.insert(TabButtons, {btn = b, key = codeKey}); return f
-end
-
-local hT = CreateTab("Ev", 5); local aT = CreateTab("Aim", 42); local eT = CreateTab("Esp", 79); local mT = CreateTab("Move", 116); local xT = CreateTab("Other", 153)
-
-local hL = Instance.new("TextLabel", hT); hL.Size = UDim2.new(1,0,0,40); hL.Position = UDim2.new(0,0,0,5); hL.Text = "OMER CHEATS SUNAR 🇹🇷"; hL.TextColor3 = Color3.new(1,1,1); hL.BackgroundTransparency = 1; hL.Font = "GothamBold"; hL.TextSize = 12
-local tBtn = Instance.new("TextButton", hT); tBtn.Size = UDim2.new(1,-20,0,30); tBtn.Position = UDim2.new(0,10,0,50); tBtn.Text = "t.me/kabusc"; tBtn.BackgroundColor3 = Color3.fromRGB(0, 136, 204); tBtn.TextColor3 = Color3.new(1,1,1); tBtn.Font = "GothamBold"; tBtn.TextSize = 11; Instance.new("UICorner", tBtn)
-
-tBtn.MouseButton1Click:Connect(function() 
-    setclipboard("https://t.me/kabusc")
-    ShowNotif(LangPack[CurrentLang].Copied)
-end)
-
-local btnList = {}
-local K 
-
-local function UpdateColors()
-    for _, i in pairs(btnList) do
-        local act = (_G.K[i.f] == (i.val or true))
-        if i.f == "S" then act = (_G.K.S == 150) end
-        if i.f == "J" then act = (_G.K.J == 150) end
-        i.b.BackgroundColor3 = act and ThemeColor or Color3.fromRGB(45,45,45)
-    end
-    if K then K.BackgroundColor3 = ThemeColor end
-end
-
-local ColorMainBtn = Instance.new("TextButton", hT); ColorMainBtn.Size = UDim2.new(1, -20, 0, 30); ColorMainBtn.Position = UDim2.new(0, 10, 0, 90); ColorMainBtn.Text = "RENKLER 🎨"; ColorMainBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35); ColorMainBtn.TextColor3 = Color3.new(1, 1, 1); ColorMainBtn.Font = "GothamBold"; ColorMainBtn.TextSize = 10; Instance.new("UICorner", ColorMainBtn)
-local ColorScroll = Instance.new("ScrollingFrame", hT); ColorScroll.Size = UDim2.new(1, -20, 0, 110); ColorScroll.Position = UDim2.new(0, 10, 0, 125); ColorScroll.BackgroundColor3 = Color3.fromRGB(22, 22, 22); ColorScroll.Visible = false; ColorScroll.ScrollBarThickness = 3; ColorScroll.CanvasSize = UDim2.new(0, 0, 0, 245); Instance.new("UICorner", ColorScroll); local CSS = Instance.new("UIStroke", ColorScroll); CSS.Color = Color3.fromRGB(50, 50, 50)
-
-ColorMainBtn.MouseButton1Click:Connect(function() ColorScroll.Visible = not ColorScroll.Visible end)
-
-local ColorsTable = {
-    {N = "BEYAZ", C = Color3.fromRGB(255, 255, 255)},
-    {N = "SİYAH", C = Color3.fromRGB(0, 0, 0)},
-    {N = "KIRMIZI", C = Color3.fromRGB(205, 0, 0)},
-    {N = "YEŞİL", C = Color3.fromRGB(0, 185, 0)},
-    {N = "MAVİ", C = Color3.fromRGB(0, 120, 255)},
-    {N = "SARI", C = Color3.fromRGB(255, 210, 0)},
-    {N = "LACİVERT", C = Color3.fromRGB(0, 35, 120)},
-    {N = "PEMBE", C = Color3.fromRGB(255, 105, 180)},
-    {N = "TURUNCU", C = Color3.fromRGB(255, 130, 0)}
-}
-
-for idx, data in ipairs(ColorsTable) do
-    local cb = Instance.new("TextButton", ColorScroll); cb.Size = UDim2.new(1, -10, 0, 24); cb.Position = UDim2.new(0, 5, 0, (idx-1)*27 + 3); cb.Text = data.N; cb.BackgroundColor3 = Color3.fromRGB(40, 40, 40); cb.TextColor3 = data.C; cb.Font = "GothamBold"; cb.TextSize = 9; Instance.new("UICorner", cb)
-    cb.MouseButton1Click:Connect(function() ThemeColor = data.C; UpdateColors(); ColorScroll.Visible = false end)
-end
-
-local function Add(tab, txtCode, f, y, val)
-    local b = Instance.new("TextButton", tab); b.Size = UDim2.new(1,0,0,28); b.Position = UDim2.new(0,0,0,y); b.BackgroundColor3 = Color3.fromRGB(45,45,45); b.TextColor3 = Color3.new(1,1,1); b.Font = "GothamBold"; b.TextSize = 9; Instance.new("UICorner", b)
-    table.insert(btnList, {b = b, f = f, val = val, code = txtCode})
-    b.MouseButton1Click:Connect(function() 
-        b.BackgroundColor3 = Color3.fromRGB(20,20,20); task.wait(0.05)
-        if f == "S" then _G.K.S = (_G.K.S == 150) and 16 or 150
-        elseif f == "J" then _G.K.J = (_G.K.J == 150) and 50 or 150
-        elseif val ~= nil then _G.K[f] = val
-        else _G.K[f] = not _G.K[f] end
-        UpdateColors()
-    end); return b
-end
-
--- TABS LOAD DYNAMIC LABELS
-local bSA = Add(aT, "SA", "A", 0); local bSF = Add(aT, "SF", "SF", 33); local bF1 = Add(aT, "F150", "F", 66, 150); local bF2 = Add(aT, "F300", "F", 99, 300); local bF3 = Add(aT, "F500", "F", 132, 500)
-local bEN = Add(eT, "EN", "EN", 0); local bEH = Add(eT, "EH", "EH", 33); local bEY = Add(eT, "EY", "EY", 66); local bEI = Add(eT, "EI", "EI", 99); local bEU = Add(eT, "EU", "EU", 132); local bES = Add(eT, "ES", "ES", 165); local bEB = Add(eT, "EB", "EB", 198); local bHT = Add(eT, "HT", "HT", 231)
-local bX = Add(mT, "X", "X", 0); bX.MouseButton1Click:Connect(function() pcall(function() local a = Instance.new("Animation"); a.AnimationId = "rbxassetid://531982821"; L.Character.Humanoid:LoadAnimation(a):Play() end) end)
-local bSP = Add(mT, "SP", "SP", 33)
-local bS1 = Add(xT, "S150", "S", 0); local bJ1 = Add(xT, "J150", "J", 33); local bFLY = Add(xT, "FLY", "FLY", 66); local bBH = Add(xT, "BH", "BH", 99); local bWB = Add(xT, "WB", "WB", 132); local bNC = Add(xT, "NC", "NC", 165); local bHB = Add(xT, "HB", "HB", 198); local bINF = Add(xT, "INF", "INF", 231)
-local sel = Add(xT, "Target", "TARG", 264, false); local tp = Add(xT, "GoTo", "TPB", 297, false); local bRP = Add(xT, "RP", "RP", 330)
-local bMHB = Add(xT, "MHB", "MHB", 363) -- NANO HITBOX MOD
-
--- TOGGLE BUTTON
-K = Instance.new("TextButton", G); K.Size = UDim2.new(0,35,0,35); K.Position = UDim2.new(0.9,0,0.1,0); K.Text = "K"; K.BackgroundColor3 = ThemeColor; K.TextColor3 = Color3.new(1,1,1); Instance.new("UICorner", K); K.Active = true; K.Draggable = true; K.Visible = false
-K.MouseButton1Down:Connect(function() K:TweenSize(UDim2.new(0, 30, 0, 30), "Out", "Quad", 0.1, true) end)
-K.MouseButton1Up:Connect(function() K:TweenSize(UDim2.new(0, 35, 0, 35), "Out", "Back", 0.2, true); M.Visible = not M.Visible end)
-
-sel.MouseButton1Click:Connect(function() local p = P:GetPlayers(); _G.K.TIdx = (_G.K.TIdx % #p) + 1; sel.Text = LangPack[CurrentLang].TargetPlr .. p[_G.K.TIdx].Name end)
-tp.MouseButton1Click:Connect(function() local t = P:GetPlayers()[_G.K.TIdx]; if t and t.Character then L.Character:SetPrimaryPartCFrame(t.Character.HumanoidRootPart.CFrame * CFrame.new(0,3,0)) end end)
-
--- [[ SHIFRE KONTROLU ]]
-AuthBox.FocusLost:Connect(function(enterPressed)
-    if enterPressed then
-        if AuthBox.Text == "KABUS" then
-            Auth:Destroy()
-            Side.Visible = true; Cont.Visible = true; hT.Visible = true; K.Visible = true
-            local p = LangPack[CurrentLang]
-            for _, tb in pairs(TabButtons) do tb.btn.Text = p[tb.key] end
-            for _, btnObj in pairs(btnList) do btnObj.b.Text = p[btnObj.code] or btnObj.b.Text end
-            sel.Text = p.Target; tp.Text = p.GoTo; ColorMainBtn.Text = p.ColorTitle or "RENKLER 🎨"
-            UpdateColors()
-        else
-            AuthBox.Text = ""; AuthBox.PlaceholderText = LangPack[CurrentLang].Wrong
-            task.delay(1.5, function() AuthBox.PlaceholderText = LangPack[CurrentLang].Place end)
-        end
-    end
-end)
-
--- [[ ANA DÖNGÜ ]]
-RS.RenderStepped:Connect(function()
-    if not K.Visible then return end
-    FC.Visible = _G.K.SF
-    if _G.K.SF then FC.Size = UDim2.new(0, _G.K.F*2, 0, _G.K.F*2) end
-    
-    local c = L.Character; local h = c and c:FindFirstChild("Humanoid"); local hrp = c and c:FindFirstChild("HumanoidRootPart")
-    
-    if h and hrp then
-        h.WalkSpeed = _G.K.S; h.JumpPower = _G.K.J; h.UseJumpPower = true
-        if _G.K.BH and h.FloorMaterial ~= Enum.Material.Air then h.Jump = true end
-        if _G.K.FLY then hrp.Velocity = (Cam.CFrame.LookVector * (h.MoveDirection.Magnitude > 0 and _G.K.S or 0)) + Vector3.new(0,0.5,0) end
-        if _G.K.NC then for _, v in pairs(c:GetDescendants()) do if v:IsA("BasePart") then v.CanCollide = false end end end
-        if _G.K.SP then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, 0.87, 0) end
-        
-        -- [[ DYNAMIC MINI HITBOX ENGINE ]]
-        for _, part in pairs(c:GetChildren()) do
-            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-                if _G.K.MHB then
-                    if not part:FindFirstChild("OrigSize") then
-                        local orig = Instance.new("Vector3Value", part); orig.Name = "OrigSize"; orig.Value = part.Size
-                    end
-                    part.Size = Vector3.new(0.01, 0.01, 0.01) -- Hitboxı imkansız boyuta indir
-                else
-                    local orig = part:FindFirstChild("OrigSize")
-                    if orig then
-                        part.Size = orig.Value; orig:Destroy() -- Kapatıldığında eski boyutuna döndür
-                    end
+    -- WalkSpeed / JumpPower koruması
+    table.insert(Baglantilar, RunService.Heartbeat:Connect(function()
+        pcall(function()
+            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if hum and A.HizAcik then
+                if hum.WalkSpeed \~= A.HizDeger then
+                    hum.WalkSpeed = A.HizDeger
                 end
             end
+        end)
+    end))
+
+    -- CoreGui koruması (basit)
+    pcall(function()
+        if syn and syn.protect_gui then
+            -- executor destekliyorsa
         end
+    end)
+end
+
+-- ==================== GUI (Animasyonlu) ====================
+local function Tween(obj, prop, sure)
+    local t = TweenService:Create(obj, TweenInfo.new(sure, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), prop)
+    t:Play()
+    return t
+end
+
+local function GUIOlustur()
+    if GUI then pcall(function() GUI:Destroy() end) end
+
+    -- Blur efekti
+    Blur = Instance.new("BlurEffect")
+    Blur.Size = 0
+    Blur.Parent = Lighting
+    Tween(Blur, {Size = 12}, 0.45)
+
+    GUI = Instance.new("ScreenGui")
+    GUI.Name = "VoidPanel"
+    GUI.ResetOnSpawn = false
+    GUI.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    GUI.IgnoreGuiInset = true
+    pcall(function() GUI.Parent = CoreGui end)
+    if not GUI.Parent then GUI.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+    -- Ana çerçeve (popup animasyon)
+    Ana = Instance.new("Frame")
+    Ana.Size = UDim2.new(0, 0, 0, 0)
+    Ana.Position = UDim2.new(0.5, 0, 0.5, 0)
+    Ana.AnchorPoint = Vector2.new(0.5, 0.5)
+    Ana.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+    Ana.BorderSizePixel = 0
+    Ana.Parent = GUI
+
+    local korner = Instance.new("UICorner")
+    korner.CornerRadius = UDim.new(0, 14)
+    korner.Parent = Ana
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(0, 255, 150)
+    stroke.Thickness = 1.8
+    stroke.Transparency = 0.3
+    stroke.Parent = Ana
+
+    -- Açılış animasyonu
+    Tween(Ana, {Size = UDim2.new(0, 300, 0, 460), Position = UDim2.new(0.5, 0, 0.5, 0)}, 0.55)
+
+    -- Başlık
+    local Baslik = Instance.new("Frame")
+    Baslik.Size = UDim2.new(1, 0, 0, 46)
+    Baslik.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+    Baslik.BorderSizePixel = 0
+    Baslik.Parent = Ana
+
+    local bk = Instance.new("UICorner")
+    bk.CornerRadius = UDim.new(0, 14)
+    bk.Parent = Baslik
+
+    local BaslikYazi = Instance.new("TextLabel")
+    BaslikYazi.Size = UDim2.new(1, -50, 1, 0)
+    BaslikYazi.Position = UDim2.new(0, 16, 0, 0)
+    BaslikYazi.BackgroundTransparency = 1
+    BaslikYazi.Text = "VOID PANEL"
+    BaslikYazi.TextColor3 = Color3.fromRGB(0, 255, 150)
+    BaslikYazi.Font = Enum.Font.GothamBlack
+    BaslikYazi.TextSize = 17
+    BaslikYazi.TextXAlignment = Enum.TextXAlignment.Left
+    BaslikYazi.Parent = Baslik
+
+    local Kapat = Instance.new("TextButton")
+    Kapat.Size = UDim2.new(0, 38, 0, 38)
+    Kapat.Position = UDim2.new(1, -42, 0, 4)
+    Kapat.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+    Kapat.Text = "✕"
+    Kapat.TextColor3 = Color3.fromRGB(255, 70, 70)
+    Kapat.Font = Enum.Font.GothamBold
+    Kapat.TextSize = 16
+    Kapat.Parent = Baslik
+    local kk = Instance.new("UICorner")
+    kk.CornerRadius = UDim.new(0, 8)
+    kk.Parent = Kapat
+
+    Kapat.MouseButton1Click:Connect(function()
+        Tween(Blur, {Size = 0}, 0.3)
+        local t = Tween(Ana, {Size = UDim2.new(0, 0, 0, 0)}, 0.35)
+        t.Completed:Wait()
+        Temizle()
+    end)
+
+    -- Sürükleme
+    Baslik.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            Surukle = true
+            SurukleBas = i.Position
+            SurukleOff = Vector2.new(Ana.Position.X.Offset, Ana.Position.Y.Offset)
+        end
+    end)
+    Baslik.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            Surukle = false
+        end
+    end)
+    table.insert(Baglantilar, UserInputService.InputChanged:Connect(function(i)
+        if Surukle and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - SurukleBas
+            Ana.Position = UDim2.new(0.5, SurukleOff.X + d.X, 0.5, SurukleOff.Y + d.Y)
+        end
+    end))
+
+    -- Scroll
+    local Scroll = Instance.new("ScrollingFrame")
+    Scroll.Size = UDim2.new(1, -14, 1, -56)
+    Scroll.Position = UDim2.new(0, 7, 0, 50)
+    Scroll.BackgroundTransparency = 1
+    Scroll.BorderSizePixel = 0
+    Scroll.ScrollBarThickness = 3
+    Scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 220, 130)
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, 680)
+    Scroll.Parent = Ana
+
+    local list = Instance.new("UIListLayout")
+    list.Padding = UDim.new(0, 7)
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Parent = Scroll
+
+    -- Yardımcılar
+    local function BaslikEkle(txt, order)
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, 0, 0, 26)
+        l.BackgroundTransparency = 1
+        l.Text = txt
+        l.TextColor3 = Color3.fromRGB(0, 230, 140)
+        l.Font = Enum.Font.GothamBold
+        l.TextSize = 13
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.LayoutOrder = order
+        l.Parent = Scroll
     end
-    
-    local target = nil; local shortestDistance = math.huge; local players = P:GetPlayers()
-    
-    for i = 1, #players do
-        local v = players[i]
-        if v ~= L and v.Character then
-            local char = v.Character; local head = char:FindFirstChild("Head")
-            if head and char:FindFirstChild("Humanoid") and char.Humanoid.Health > 0 then
-                local isT = (v.Team == L.Team and v.Team ~= nil)
-                
-                local hl = char:FindFirstChild("KVisual")
-                if (_G.K.EB or _G.K.ES) and not (_G.K.HT and isT) then
-                    if not hl then hl = Instance.new("Highlight", char); hl.Name = "KVisual"; hl.FillTransparency = 0.4; hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop end
-                    local parts = Cam:GetPartsObscuringTarget({head.Position}, {c, char})
-                    hl.FillColor = (#parts > 0) and Color3.new(1,0,0) or Color3.new(0,1,0)
-                elseif hl then hl:Destroy() end
 
-                local tag = head:FindFirstChild("KTag")
-                if (_G.K.EN or _G.K.EH or _G.K.EI or _G.K.EU or _G.K.EY) and not (_G.K.HT and isT) then
-                    if not tag then tag = Instance.new("BillboardGui", head); tag.Name = "KTag"; tag.Size = UDim2.new(0,120,0,70); tag.AlwaysOnTop = true; local tl = Instance.new("TextLabel", tag); tl.Size = UDim2.new(1,0,1,0); tl.BackgroundTransparency = 1; tl.TextColor3 = Color3.new(1,1,1); tl.Font = "GothamBold"; tl.TextSize = 8 end
-                    local content = ""
-                    if _G.K.EN then content = content .. v.Name .. " " end
-                    if _G.K.EU then content = content .. "[" .. GetLocale(v) .. "] " end
-                    if _G.K.EH then content = content .. "\nHP: " .. math.floor(char.Humanoid.Health) end
-                    if _G.K.EY then content = content .. "\nYAS: " .. v.AccountAge .. " Gun" end
-                    tag.TextLabel.Text = content
-                elseif tag then tag:Destroy() end
+    local function Toggle(txt, deger, cb, order)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 42)
+        f.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+        f.BorderSizePixel = 0
+        f.LayoutOrder = order
+        f.Parent = Scroll
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 9)
+        c.Parent = f
 
-                if _G.K.A and not isT then
-                    local p, vis = Cam:WorldToViewportPoint(head.Position)
-                    if vis or _G.K.WB then
-                        local d = (Vector2.new(p.X, p.Y) - Vector2.new(Cam.ViewportSize.X/2, Cam.ViewportSize.Y/2)).Magnitude
-                        if d < (_G.K.TARG and 99999 or _G.K.F) and d < shortestDistance then shortestDistance = d; target = v end
-                    end
-                end
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -70, 1, 0)
+        l.Position = UDim2.new(0, 12, 0, 0)
+        l.BackgroundTransparency = 1
+        l.Text = txt
+        l.TextColor3 = Color3.fromRGB(235, 235, 235)
+        l.Font = Enum.Font.Gotham
+        l.TextSize = 13
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Parent = f
+
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0, 54, 0, 28)
+        b.Position = UDim2.new(1, -62, 0.5, -14)
+        b.BackgroundColor3 = deger and Color3.fromRGB(0, 190, 110) or Color3.fromRGB(55, 55, 65)
+        b.Text = deger and "AÇIK" or "KAPALI"
+        b.TextColor3 = Color3.new(1,1,1)
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 11
+        b.Parent = f
+        local bc = Instance.new("UICorner")
+        bc.CornerRadius = UDim.new(0, 7)
+        bc.Parent = b
+
+        local d = deger
+        b.MouseButton1Click:Connect(function()
+            d = not d
+            Tween(b, {BackgroundColor3 = d and Color3.fromRGB(0, 190, 110) or Color3.fromRGB(55, 55, 65)}, 0.2)
+            b.Text = d and "AÇIK" or "KAPALI"
+            cb(d)
+        end)
+    end
+
+    local function Slider(txt, min, max, deger, cb, order)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 56)
+        f.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+        f.BorderSizePixel = 0
+        f.LayoutOrder = order
+        f.Parent = Scroll
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 9)
+        c.Parent = f
+
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -16, 0, 22)
+        l.Position = UDim2.new(0, 12, 0, 4)
+        l.BackgroundTransparency = 1
+        l.Text = txt .. ": " .. tostring(deger)
+        l.TextColor3 = Color3.fromRGB(235, 235, 235)
+        l.Font = Enum.Font.Gotham
+        l.TextSize = 13
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Parent = f
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(1, -24, 0, 9)
+        bar.Position = UDim2.new(0, 12, 0, 34)
+        bar.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+        bar.BorderSizePixel = 0
+        bar.Parent = f
+        local bc = Instance.new("UICorner")
+        bc.CornerRadius = UDim.new(0, 4)
+        bc.Parent = bar
+
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new((deger-min)/(max-min), 0, 1, 0)
+        fill.BackgroundColor3 = Color3.fromRGB(0, 210, 130)
+        fill.BorderSizePixel = 0
+        fill.Parent = bar
+        local fc = Instance.new("UICorner")
+        fc.CornerRadius = UDim.new(0, 4)
+        fc.Parent = fill
+
+        local sur = false
+        local function guncelle(x)
+            local r = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+            local v = math.floor(min + (max-min)*r)
+            fill.Size = UDim2.new(r, 0, 1, 0)
+            l.Text = txt .. ": " .. tostring(v)
+            cb(v)
+        end
+        bar.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                sur = true guncelle(i.Position.X)
             end
+        end)
+        bar.InputEnded:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then sur = false end
+        end)
+        table.insert(Baglantilar, UserInputService.InputChanged:Connect(function(i)
+            if sur and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+                guncelle(i.Position.X)
+            end
+        end))
+    end
+
+    -- İçerikBaslikEkle("— GÖRSEL SİSTEM —", 1)
+    Toggle("Görsel İşaretleme", A.GorselAcik, function(v) A.GorselAcik = v end, 2)
+    Toggle("Kutu", A.Kutu, function(v) A.Kutu = v end, 3)
+    Toggle("İsim", A.Isim, function(v) A.Isim = v end, 4)
+    Toggle("Can Barı", A.Can, function(v) A.Can = v end, 5)
+    Toggle("Mesafe", A.Mesafe, function(v) A.Mesafe = v end, 6)
+    Toggle("Takım Filtresi", A.TakimFiltre, function(v) A.TakimFiltre = v end, 7)
+
+    BaslikEkle("— TAKİP SİSTEMİ —", 10)
+    Toggle("Takip Aktif", A.TakipAcik, function(v) A.TakipAcik = v end, 11)
+    Toggle("FOV Göster", A.FOVGoster, function(v) A.FOVGoster = v end, 12)
+    Toggle("Takım Filtresi (Takip)", A.TakimFiltreT, function(v) A.TakimFiltreT = v end, 13)
+    Toggle("Görünürlük Kontrol", A.Gorunurluk, function(v) A.Gorunurluk = v end, 14)
+    Slider("FOV", 40, 400, A.FOV, function(v) A.FOV = v end, 15)
+    Slider("Yumuşaklık", 1, 40, math.floor(A.Smooth*100), function(v) A.Smooth = v/100 end, 16)
+
+    BaslikEkle("— HAREKET —", 20)
+    Toggle("Hız Artırıcı", A.HizAcik, function(v) A.HizAcik = v HizUygula() end, 21)
+    Slider("Hız Değeri", 16, 120, A.HizDeger, function(v) A.HizDeger = v if A.HizAcik then HizUygula() end end, 22)
+
+    BaslikEkle("— FLING —", 25)
+    Toggle("Fling Aktif", A.FlingAcik, function(v) A.FlingAcik = v end, 26)
+    Slider("Fling Gücü", 50, 400, A.FlingGuc, function(v) A.FlingGuc = v end, 27)
+
+    local flingBtn = Instance.new("TextButton")
+    flingBtn.Size = UDim2.new(1, 0, 0, 40)
+    flingBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+    flingBtn.Text = "EN YAKINI FLINGLE"
+    flingBtn.TextColor3 = Color3.new(1,1,1)
+    flingBtn.Font = Enum.Font.GothamBold
+    flingBtn.TextSize = 13
+    flingBtn.LayoutOrder = 28
+    flingBtn.Parent = Scroll
+    local fbc = Instance.new("UICorner")
+    fbc.CornerRadius = UDim.new(0, 9)
+    fbc.Parent = flingBtn
+    flingBtn.MouseButton1Click:Connect(function()
+        if A.FlingAcik then FlingEnYakin() end
+    end)
+
+    BaslikEkle("— KORUMA —", 30)
+    Toggle("Güçlü Bypass", A.BypassAcik, function(v) A.BypassAcik = v if v then BypassKur() end end, 31)
+
+    local bilgi = Instance.new("TextLabel")
+    bilgi.Size = UDim2.new(1, 0, 0, 40)
+    bilgi.BackgroundTransparency = 1
+    bilgi.Text = "Takip için sağ tık / ekrana basılı tut"
+    bilgi.TextColor3 = Color3.fromRGB(130, 130, 140)
+    bilgi.Font = Enum.Font.Gotham
+    bilgi.TextSize = 11
+    bilgi.LayoutOrder = 35
+    bilgi.Parent = Scroll
+end
+
+-- ==================== GİRİŞ ====================
+local function Giris()
+    table.insert(Baglantilar, UserInputService.InputBegan:Connect(function(i, gp)
+        if gp then return end
+        if i.UserInputType == Enum.UserInputType.MouseButton2 or i.UserInputType == Enum.UserInputType.Touch then
+            A.TakipBasili = true
         end
-    end
+    end))
+    table.insert(Baglantilar, UserInputService.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton2 or i.UserInputType == Enum.UserInputType.Touch then
+            A.TakipBasili = false
+        end
+    end))
+end
 
-    if target and target.Character and target.Character:FindFirstChild("Head") then 
-        Cam.CFrame = CFrame.new(Cam.CFrame.Position, target.Character.Head.Position)
-        if _G.K.AF and tick() - _G.K.LastFire > 0.18 then _G.K.LastFire = tick(); VIM:SendMouseButtonEvent(0,0,0,true,game,0); task.wait(0.01); VIM:SendMouseButtonEvent(0,0,0,false,game,0) end
-    end
-end)
+-- ==================== OYUNCU ====================
+local function OyuncuEkle(p)
+    if p == LocalPlayer then return end
+    GorSelOlustur(p)
+    table.insert(Baglantilar, p.CharacterAdded:Connect(function()
+        task.wait(0.4)
+        GorSelOlustur(p)
+    end))
+end
 
--- [[ ARSENAL & EVRENSEL SİLAH DÖNGÜSÜ ]]
-local WeaponCache = {}
-task.spawn(function()
-    while task.wait(0.4) do
-        if _G.K.INF or _G.K.RP then 
-            pcall(function()
-                if #WeaponCache == 0 then
-                    for _, v in pairs(getgc(true)) do 
-                        if type(v) == "table" and (rawget(v, "Ammo") or rawget(v, "m_ammo") or rawget(v, "Clip") or rawget(v, "Mag") or rawget(v, "FireRate")) then
-                            table.insert(WeaponCache, v)
-                        elseif type(v) == "function" and debug and debug.getupvalues then
-                            for _, up in pairs(debug.getupvalues(v)) do
-                                if type(up) == "table" and (rawget(up, "Ammo") or rawget(up, "CurrentAmmo") or rawget(up, "MaxAmmo")) then table.insert(WeaponCache, up) end
-                            end
-                        end
-                    end
-                end
-                for i = 1, #WeaponCache do
-                    local v = WeaponCache[i]
-                    if v then
-                        if _G.K.INF then
-                            if rawget(v, "Ammo") then v.Ammo = 999999 end
-                            if rawget(v, "m_ammo") then v.m_ammo = 999999 end
-                            if rawget(v, "Clip") then v.Clip = 999999 end
-                            if rawget(v, "Mag") then v.Mag = 999999 end
-                            if rawget(v, "CurrentAmmo") then v.CurrentAmmo = 999999 end
-                        end
-                        if _G.K.RP then
-                            if rawget(v, "FireRate") then v.FireRate = 0 end
-                            if rawget(v, "FireCooldown") then v.FireCooldown = 0 end
-                        end
-                    end
-                end
-            end)
-        else
-            if #WeaponCache > 0 then table.clear(WeaponCache) end
-        end 
-    end
-end)
-            
+-- ==================== BAŞLAT ====================
+local function Baslat()
+    Temizle()
+    GUIOlustur()
+    Giris()
+    BypassKur()
+
+    for _, p in ipairs(Players:GetPlayers()) do OyuncuEkle(p) end
+    table.insert(Baglantilar, Players.PlayerAdded:Connect(OyuncuEkle))
+    table.insert(Baglantilar, Players.PlayerRemoving:Connect(GorSelSil))
+
+    table.insert(Baglantilar, LocalPlayer.CharacterAdded:Connect(function(char)
+        task.wait(0.3)
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then OrijinalWalkSpeed = hum.WalkSpeed end
+        if A.HizAcik then HizUygula() end
+    end))
+
+    table.insert(Baglantilar, RunService.RenderStepped:Connect(function()
+        GorSelGuncelle()
+        FOVGuncelle()
+        TakipCalistir()
+        if A.HizAcik then HizUygula() end
+    end))
+end
+
+Baslat()
